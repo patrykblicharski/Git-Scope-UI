@@ -1,0 +1,752 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gitscope</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface: #fcfcfb; --raised: #ffffff;
+  --ink: #0b0b0b; --ink2: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,.10);
+  --accent: #2a78d6; --hover: rgba(42,120,214,.06); --sel: rgba(42,120,214,.13);
+  --s1:#2a78d6; --s2:#eb6834; --s3:#1baf7a; --s4:#eda100; --s5:#e87ba4; --s6:#008300; --s7:#6250d6; --s8:#e34948;
+  --good:#006300; --bad:#d03b3b; --warn:#fab219;
+  --add-bg: rgba(12,163,12,.10); --del-bg: rgba(208,59,59,.10);
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page:#0d0d0d; --surface:#1a1a19; --raised:#222221;
+    --ink:#f0efec; --ink2:#c3c2b7; --muted:#898781;
+    --grid:#2c2c2a; --axis:#383835; --border:rgba(255,255,255,.10);
+    --accent:#3987e5; --hover:rgba(57,135,229,.08); --sel:rgba(57,135,229,.18);
+    --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; --s5:#d55181; --s6:#0ca30c; --s7:#9085e9; --s8:#e66767;
+    --good:#0ca30c; --bad:#e66767;
+    --add-bg: rgba(12,163,12,.16); --del-bg: rgba(230,103,103,.16);
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page:#0d0d0d; --surface:#1a1a19; --raised:#222221;
+  --ink:#f0efec; --ink2:#c3c2b7; --muted:#898781;
+  --grid:#2c2c2a; --axis:#383835; --border:rgba(255,255,255,.10);
+  --accent:#3987e5; --hover:rgba(57,135,229,.08); --sel:rgba(57,135,229,.18);
+  --s1:#3987e5; --s2:#d95926; --s3:#199e70; --s4:#c98500; --s5:#d55181; --s6:#0ca30c; --s7:#9085e9; --s8:#e66767;
+  --good:#0ca30c; --bad:#e66767;
+  --add-bg: rgba(12,163,12,.16); --del-bg: rgba(230,103,103,.16);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--page); color: var(--ink); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; display: flex; flex-direction: column; }
+button, input, select { font: inherit; color: inherit; }
+a { color: var(--accent); text-decoration: none; cursor: pointer; }
+a:hover { text-decoration: underline; }
+.mono { font-family: var(--mono); font-size: 12px; }
+.muted { color: var(--muted); }
+.ink2 { color: var(--ink2); }
+.num { font-variant-numeric: tabular-nums; text-align: right; }
+
+/* top bar */
+header { display: flex; align-items: center; gap: 16px; padding: 10px 20px; border-bottom: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; }
+.brand { font-weight: 650; font-size: 15px; display: flex; align-items: baseline; gap: 8px; }
+.brand small { font-weight: 400; color: var(--muted); font-size: 12px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.chip { border: 1px solid var(--border); border-radius: 999px; padding: 1px 9px; font-size: 12px; color: var(--ink2); white-space: nowrap; }
+.chip b { color: var(--ink); font-weight: 600; }
+nav { display: flex; gap: 2px; margin-left: auto; }
+nav button { border: 0; background: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; color: var(--ink2); }
+nav button:hover { background: var(--hover); color: var(--ink); }
+nav button[aria-selected="true"] { background: var(--sel); color: var(--ink); font-weight: 600; }
+.iconbtn { border: 1px solid var(--border); background: var(--raised); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+.iconbtn:hover { background: var(--hover); }
+
+main { flex: 1; min-height: 0; display: flex; }
+section.view { flex: 1; min-height: 0; display: none; }
+section.view.on { display: flex; }
+.scroll { overflow: auto; }
+.pad { padding: 20px 24px 40px; }
+section.view > .pad { flex: 1; min-width: 0; }
+.err { margin: 20px; padding: 12px 14px; border: 1px solid var(--bad); border-radius: 8px; color: var(--bad); white-space: pre-wrap; }
+.loading { padding: 24px; color: var(--muted); }
+
+h2 { font-size: 14px; font-weight: 650; margin: 28px 0 10px; }
+h2:first-child { margin-top: 0; }
+h3 { font-size: 13px; font-weight: 650; margin: 18px 0 8px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.grid { display: grid; gap: 12px; }
+.kpis { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
+.kpi .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.kpi .l { color: var(--ink2); font-size: 12px; }
+.kpi .s { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+.two { grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 5px 8px; text-align: left; border-bottom: 1px solid var(--grid); vertical-align: top; }
+th { font-weight: 600; color: var(--ink2); font-size: 12px; position: sticky; top: 0; background: var(--surface); z-index: 1; }
+tr.click { cursor: pointer; }
+tr.click:hover td { background: var(--hover); }
+.ellip { max-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.badge { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px; line-height: 17px; border: 1px solid var(--border); margin-right: 4px; white-space: nowrap; vertical-align: 1px; }
+.badge.branch { background: color-mix(in srgb, var(--s1) 14%, transparent); border-color: color-mix(in srgb, var(--s1) 40%, transparent); }
+.badge.current { background: var(--s1); color: #fff; border-color: var(--s1); font-weight: 600; }
+.badge.remote { background: color-mix(in srgb, var(--s7) 12%, transparent); border-color: color-mix(in srgb, var(--s7) 35%, transparent); }
+.badge.tag { background: color-mix(in srgb, var(--s4) 16%, transparent); border-color: color-mix(in srgb, var(--s4) 45%, transparent); }
+.badge.head { background: var(--ink); color: var(--surface); border-color: var(--ink); font-weight: 600; }
+.badge.merged { color: var(--muted); }
+.st { font-family: var(--mono); font-weight: 700; width: 16px; display: inline-block; text-align: center; }
+.st.A { color: var(--good); } .st.D { color: var(--bad); } .st.M { color: var(--s1); } .st.R, .st.C { color: var(--s7); } .st.U { color: var(--bad); }
+
+/* graph */
+.graphwrap { flex: 1; display: flex; min-width: 0; }
+.graphcol { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.toolbar { display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface); flex-wrap: wrap; }
+.toolbar input[type=search] { width: 280px; padding: 4px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--raised); }
+.toolbar select { padding: 3px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--raised); }
+.toolbar label { color: var(--ink2); display: flex; gap: 5px; align-items: center; }
+#gscroll { flex: 1; overflow: auto; position: relative; }
+#gscroll svg.lanes { position: absolute; left: 0; top: 0; pointer-events: none; }
+.crow { height: 26px; display: grid; grid-template-columns: minmax(0, 1fr) 150px 92px 66px; gap: 10px; align-items: center; padding-right: 14px; cursor: pointer; white-space: nowrap; }
+.crow:hover { background: var(--hover); }
+.crow.sel { background: var(--sel); }
+.crow.hit .subj { background: color-mix(in srgb, var(--s4) 28%, transparent); border-radius: 3px; }
+.crow.dim { opacity: .38; }
+.crow .subj { overflow: hidden; text-overflow: ellipsis; }
+.crow .who { overflow: hidden; text-overflow: ellipsis; color: var(--ink2); }
+.crow .when { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+.crow .sha { color: var(--muted); }
+.crow.merge .subj { color: var(--ink2); }
+
+aside.detail { width: 480px; border-left: 1px solid var(--border); background: var(--surface); overflow: auto; flex: none; }
+aside.detail .pad { padding: 16px 18px 40px; }
+aside.detail h1 { font-size: 15px; font-weight: 650; margin: 0 0 6px; line-height: 1.35; }
+.kv { display: grid; grid-template-columns: 92px 1fr; gap: 3px 10px; margin: 10px 0; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+pre.msg { white-space: pre-wrap; font-family: var(--mono); font-size: 12px; background: var(--page); border: 1px solid var(--grid); border-radius: 6px; padding: 10px; margin: 8px 0; }
+.files td { padding: 3px 6px; }
+.files tr.click.on td { background: var(--sel); }
+.chg { display: inline-flex; height: 8px; width: 60px; gap: 2px; vertical-align: middle; }
+.chg i { display: block; height: 8px; border-radius: 2px; }
+.chg i.a { background: var(--good); } .chg i.d { background: var(--bad); }
+.add { color: var(--good); } .del { color: var(--bad); }
+pre.patch { font-family: var(--mono); font-size: 11.5px; line-height: 1.5; margin: 8px 0; border: 1px solid var(--grid); border-radius: 6px; overflow: auto; max-height: 70vh; background: var(--page); }
+pre.patch span { display: block; padding: 0 10px; white-space: pre; min-width: max-content; }
+pre.patch .p { background: var(--add-bg); } pre.patch .m { background: var(--del-bg); }
+pre.patch .h { color: var(--s7); background: color-mix(in srgb, var(--s7) 8%, transparent); }
+pre.patch .f { color: var(--muted); }
+.empty { color: var(--muted); padding: 30px 18px; }
+.close { float: right; border: 0; background: none; cursor: pointer; color: var(--muted); font-size: 18px; line-height: 1; }
+
+/* tree */
+.tree td { padding: 2px 8px; border-bottom: 1px solid color-mix(in srgb, var(--grid) 60%, transparent); }
+.tree .nm { white-space: nowrap; cursor: pointer; }
+.tree .tw { display: inline-block; width: 14px; color: var(--muted); }
+.tree tr.dir .nm { font-weight: 600; }
+.tree tr:hover td { background: var(--hover); }
+.tree tr.on td { background: var(--sel); }
+.meter { height: 8px; background: var(--grid); border-radius: 2px; overflow: hidden; width: 90px; display: inline-block; vertical-align: middle; }
+.meter i { display: block; height: 100%; background: var(--s1); border-radius: 0 2px 2px 0; }
+
+/* charts */
+.chart svg { display: block; width: 100%; overflow: visible; }
+.chart text { fill: var(--muted); font-size: 11px; }
+.chart .gl { stroke: var(--grid); }
+.chart .base { stroke: var(--axis); }
+.legend { display: flex; gap: 14px; font-size: 12px; color: var(--ink2); margin: 2px 0 8px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.hbars { display: grid; grid-template-columns: minmax(80px, max-content) 1fr auto; gap: 4px 10px; align-items: center; }
+.hbars .lb { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; color: var(--ink2); }
+.hbars .tr { height: 10px; }
+.hbars .tr i { display: block; height: 10px; background: var(--s1); border-radius: 0 3px 3px 0; min-width: 2px; }
+.hbars .vl { font-variant-numeric: tabular-nums; text-align: right; }
+.hbars > * { cursor: default; }
+.punch { display: grid; grid-template-columns: 34px repeat(24, minmax(0, 1fr)); gap: 2px; }
+.punch div { aspect-ratio: 1.6; border-radius: 3px; }
+.punch .lab { color: var(--muted); font-size: 11px; display: flex; align-items: center; aspect-ratio: auto; }
+.punch .hl { color: var(--muted); font-size: 10.5px; text-align: center; aspect-ratio: auto; }
+.ab { display: inline-flex; align-items: center; gap: 0; font-variant-numeric: tabular-nums; }
+.ab .bh, .ab .ah { display: inline-block; width: 60px; height: 8px; position: relative; }
+.ab .bh i { position: absolute; right: 0; top: 0; height: 8px; background: var(--axis); border-radius: 2px 0 0 2px; }
+.ab .ah i { position: absolute; left: 0; top: 0; height: 8px; background: var(--s1); border-radius: 0 2px 2px 0; }
+.ab .mid { width: 1px; height: 14px; background: var(--ink2); margin: 0 1px; }
+.ab .n { width: 44px; font-size: 11.5px; color: var(--ink2); }
+.ab .n.r { text-align: right; padding-right: 6px; } .ab .n.l { padding-left: 6px; }
+
+.tip { position: fixed; pointer-events: none; z-index: 50; background: var(--raised); color: var(--ink); border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,.12); display: none; max-width: 340px; }
+.tip b { font-weight: 600; }
+.warnbox { border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; }
+.filters { display: flex; gap: 14px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; }
+.filters input[type=search] { width: 240px; padding: 4px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--raised); }
+@media (max-width: 1100px) { aside.detail { width: 380px; } .crow { grid-template-columns: minmax(0,1fr) 110px 80px 0; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span id="repoName">gitscope</span><small id="repoPath"></small></div>
+  <div class="chips" id="chips"></div>
+  <nav id="tabs">
+    <button data-tab="overview">Overview</button>
+    <button data-tab="graph">Graph</button>
+    <button data-tab="branches">Branches</button>
+    <button data-tab="files">Files</button>
+    <button data-tab="stats">Stats</button>
+  </nav>
+  <button class="iconbtn" id="refresh" title="Reload everything from git">Refresh</button>
+  <button class="iconbtn" id="theme" title="Switch light / dark">Theme</button>
+</header>
+<main>
+  <section class="view scroll" id="v-overview"><div class="pad" id="overview"><div class="loading">Reading the repository…</div></div></section>
+  <section class="view" id="v-graph">
+    <div class="graphwrap">
+      <div class="graphcol">
+        <div class="toolbar">
+          <input type="search" id="gsearch" placeholder="Find: message, author, sha, branch…   (Enter = next)">
+          <span class="muted" id="gcount"></span>
+          <label><input type="checkbox" id="gdim"> dim non-matching</label>
+          <label>Commits <select id="glimit"><option>300</option><option selected>1000</option><option>3000</option><option>10000</option></select></label>
+          <span class="muted" id="ginfo" style="margin-left:auto"></span>
+        </div>
+        <div id="gscroll"><div class="loading">Drawing the topology…</div></div>
+      </div>
+      <aside class="detail" id="cdetail"><div class="empty">Pick a commit to see its message, files and diff.</div></aside>
+    </div>
+  </section>
+  <section class="view scroll" id="v-branches"><div class="pad" id="branches"><div class="loading">Comparing branches…</div></div></section>
+  <section class="view" id="v-files">
+    <div class="graphwrap">
+      <div class="graphcol">
+        <div class="toolbar">
+          <input type="search" id="fsearch" placeholder="Filter paths…">
+          <label>Sort <select id="fsort"><option value="name">name</option><option value="churn">changes</option><option value="size">size</option><option value="last">last change</option></select></label>
+          <button class="iconbtn" id="fexpand">Expand all</button>
+          <button class="iconbtn" id="fcollapse">Collapse</button>
+          <span class="muted" id="finfo" style="margin-left:auto"></span>
+        </div>
+        <div class="scroll" style="flex:1" id="ftree"><div class="loading">Listing files…</div></div>
+      </div>
+      <aside class="detail" id="fdetail"><div class="empty">Pick a file to see its history and who wrote it.</div></aside>
+    </div>
+  </section>
+  <section class="view scroll" id="v-stats"><div class="pad" id="stats"><div class="loading">Counting commits…</div></div></section>
+</main>
+<div class="tip" id="tip"></div>
+
+<script>
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const num = n => n == null ? "–" : Number(n).toLocaleString("en-US").replace(/,/g, " ");
+const short = s => (s || "").slice(0, 8);
+function bytes(n) { if (n == null) return "–"; const u = ["B","KB","MB","GB"]; let i = 0; while (n >= 1024 && i < 3) { n /= 1024; i++; } return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + " " + u[i]; }
+function ago(t) {
+  if (!t) return "–";
+  const s = Date.now() / 1000 - t, a = Math.abs(s);
+  const f = (v, u) => `${Math.round(v)} ${u}${Math.round(v) === 1 ? "" : "s"} ago`;
+  if (a < 90) return "just now"; if (a < 3600) return f(a / 60, "min"); if (a < 86400) return f(a / 3600, "hour");
+  if (a < 86400 * 45) return f(a / 86400, "day"); if (a < 86400 * 365) return f(a / 2592000, "month"); return f(a / 31536000, "year");
+}
+const when = t => t ? new Date(t * 1000).toLocaleString(undefined, {year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "–";
+const day = t => t ? new Date(t * 1000).toISOString().slice(0, 10) : "–";
+const cssv = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const LANE_VARS = ["--s1","--s2","--s3","--s4","--s5","--s6","--s7","--s8"];
+const SEQ = ["#cde2fb","#b7d3f6","#9ec5f4","#86b6ef","#6da7ec","#5598e7","#3987e5","#2a78d6","#256abf","#1c5cab","#184f95","#104281","#0d366b"];
+
+async function api(path) {
+  const r = await fetch(path);
+  const d = await r.json().catch(() => ({error: `HTTP ${r.status}`}));
+  if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+  return d;
+}
+function fail(el, e) { el.innerHTML = `<div class="err">${esc(e.message || e)}</div>`; }
+
+/* tooltip */
+const tip = $("#tip");
+function showTip(ev, html) { tip.innerHTML = html; tip.style.display = "block"; moveTip(ev); }
+function moveTip(ev) {
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  let x = ev.clientX + 14, y = ev.clientY + 14;
+  if (x + w > innerWidth - 8) x = ev.clientX - w - 14;
+  if (y + h > innerHeight - 8) y = ev.clientY - h - 14;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+function hideTip() { tip.style.display = "none"; }
+document.addEventListener("mouseover", ev => { const t = ev.target.closest("[data-tip]"); if (t) showTip(ev, t.dataset.tip); });
+document.addEventListener("mousemove", ev => { if (tip.style.display === "block") { if (!ev.target.closest("[data-tip],[data-hit]")) hideTip(); else moveTip(ev); } });
+
+/* theme */
+$("#theme").onclick = () => {
+  const cur = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  document.documentElement.dataset.theme = cur === "dark" ? "light" : "dark";
+  localStorage.setItem("gitscope-theme", document.documentElement.dataset.theme);
+  redrawAll();
+};
+if (localStorage.getItem("gitscope-theme")) document.documentElement.dataset.theme = localStorage.getItem("gitscope-theme");
+
+/* tabs */
+const loaded = {};
+const loaders = { overview: loadOverview, graph: loadGraph, branches: loadBranches, files: loadFiles, stats: loadStats };
+function show(tab) {
+  if (!loaders[tab]) tab = "overview";
+  document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  document.querySelectorAll("section.view").forEach(s => s.classList.toggle("on", s.id === "v-" + tab));
+  if (location.hash.slice(1) !== tab) history.replaceState(null, "", "#" + tab);
+  if (!loaded[tab]) { loaded[tab] = true; loaders[tab](); }
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => show(b.dataset.tab));
+addEventListener("hashchange", () => show(location.hash.slice(1)));
+$("#refresh").onclick = async () => { await api("/api/refresh"); for (const k in loaded) delete loaded[k]; S.overview = null; await loadHeader().catch(() => {}); show(location.hash.slice(1) || "overview"); };
+function redrawAll() { if (S.graph) drawGraph(); if (S.stats) drawStats(); }
+
+const S = {};  // state
+
+function refBadges(refs) {
+  return (refs || []).map(r => `<span class="badge ${r.kind}${r.current ? " current" : ""}">${r.kind === "tag" ? "◆ " : ""}${esc(r.name)}</span>`).join("");
+}
+
+/* ------------------------------------------------------------- header + overview */
+async function loadHeader() {
+  try {
+    const o = await api("/api/overview"); S.overview = o;
+    $("#repoName").textContent = o.name; $("#repoPath").textContent = o.path;
+    document.title = `${o.name} · gitscope`;
+    const chips = [];
+    chips.push(o.detached ? `<span class="chip">detached at <b class="mono">${short(o.head?.sha)}</b></span>` : `<span class="chip">on <b>${esc(o.branch)}</b></span>`);
+    if (o.upstream) chips.push(`<span class="chip" data-tip="Compared with ${esc(o.upstream)}">↑<b>${o.ahead}</b> ↓<b>${o.behind}</b></span>`);
+    const s = o.status.summary, dirty = o.status.total;
+    chips.push(dirty ? `<span class="chip" data-tip="staged ${s.staged||0} · modified ${s.modified||0} · deleted ${s.deleted||0} · untracked ${s.untracked||0}"><b>${dirty}</b> uncommitted</span>` : `<span class="chip">clean</span>`);
+    if (o.in_progress.length) chips.push(`<span class="chip" style="border-color:var(--warn)"><b>${esc(o.in_progress.join(", "))}</b> in progress</span>`);
+    $("#chips").innerHTML = chips.join("");
+    return o;
+  } catch (e) { $("#chips").innerHTML = `<span class="chip" style="color:var(--bad)">${esc(e.message)}</span>`; throw e; }
+}
+
+async function loadOverview() {
+  const el = $("#overview");
+  try {
+    const o = S.overview || await loadHeader();
+    const c = o.counts, ob = o.objects;
+    const age = o.first_commit ? Math.round((Date.now() / 1000 - o.first_commit) / 86400) : null;
+    const kpi = (v, l, s = "") => `<div class="card kpi"><div class="v">${v}</div><div class="l">${l}</div>${s ? `<div class="s">${s}</div>` : ""}</div>`;
+    let h = `<h2>${esc(o.name)}</h2><div class="grid kpis">
+      ${kpi(num(c.commits_head), "commits on HEAD", `${num(c.commits_all)} across all refs`)}
+      ${kpi(num(c.authors), "authors")}
+      ${kpi(num(c.branches), "local branches", `${num(c.remote_branches)} remote · ${num(c.tags)} tags`)}
+      ${kpi(num(c.tracked_files), "tracked files")}
+      ${kpi(bytes((+ob["size-pack"] || 0) * 1024 + (+ob.size || 0) * 1024), "repository on disk", `${num(+ob["in-pack"] || 0)} packed · ${num(+ob.count || 0)} loose objects`)}
+      ${kpi(age != null ? num(age) + " d" : "–", "age", o.first_commit ? "first commit " + day(o.first_commit) : "")}
+      ${kpi(o.head ? ago(o.head.time) : "–", "last commit", o.head ? esc(o.head.author) : "")}
+    </div>`;
+
+    h += `<div class="grid two" style="margin-top:12px">`;
+    // where am I
+    h += `<div class="card"><h3 style="margin-top:0">Where you are</h3><dl class="kv">
+      <dt>Branch</dt><dd>${o.detached ? "<i>detached HEAD</i>" : `<span class="badge current">${esc(o.branch)}</span>`}</dd>
+      <dt>HEAD</dt><dd>${o.head ? `<a class="mono" data-goto="${o.head.sha}">${short(o.head.sha)}</a> ${esc(o.head.subject)}` : "–"}</dd>
+      <dt>Upstream</dt><dd>${o.upstream ? `${esc(o.upstream)} · <b>${o.ahead}</b> ahead, <b>${o.behind}</b> behind` : "<span class='muted'>none</span>"}</dd>
+      <dt>Default</dt><dd>${esc(o.default_branch || "–")}</dd>
+      <dt>Last fetch</dt><dd>${o.last_fetch ? `${ago(o.last_fetch)} <span class="muted">(${when(o.last_fetch)})</span>` : "<span class='muted'>never</span>"}</dd>
+      <dt>Git dir</dt><dd class="mono">${esc(o.git_dir)}</dd>
+      <dt>git</dt><dd>${esc(o.git_version)}</dd>
+    </dl>`;
+    if (o.in_progress.length) h += `<div class="warnbox">A <b>${esc(o.in_progress.join(", "))}</b> is in progress.</div>`;
+    h += `</div>`;
+    // working tree
+    const s = o.status.summary;
+    h += `<div class="card"><h3 style="margin-top:0">Working tree</h3>`;
+    if (!o.status.total) h += `<div class="muted">Nothing to commit, working tree clean.</div>`;
+    else {
+      h += `<div class="chips" style="margin-bottom:8px">${["staged","modified","deleted","untracked","conflicts"].filter(k => s[k]).map(k => `<span class="chip"><b>${s[k]}</b> ${k}</span>`).join("")}</div>`;
+      h += `<div style="max-height:260px;overflow:auto"><table class="files">${o.status.files.map(f => {
+        const code = f.x === "?" ? "?" : (f.x + f.y).trim();
+        const cls = f.x === "?" ? "A" : (f.x !== " " ? f.x : f.y);
+        return `<tr><td style="width:34px"><span class="st ${cls}" data-tip="${esc(statusText(f))}">${esc(code)}</span></td><td class="mono ellip" style="max-width:420px" title="${esc(f.path)}">${esc(f.path)}${f.old_path ? ` <span class="muted">← ${esc(f.old_path)}</span>` : ""}</td></tr>`;
+      }).join("")}</table></div>`;
+      if (o.status.total > o.status.files.length) h += `<div class="muted">…and ${o.status.total - o.status.files.length} more</div>`;
+    }
+    h += `</div>`;
+    // remotes
+    h += `<div class="card"><h3 style="margin-top:0">Remotes</h3>${Object.keys(o.remotes).length ? `<table>${Object.entries(o.remotes).map(([n, u]) => `<tr><td><b>${esc(n)}</b></td><td class="mono">${esc(u.fetch || u.push)}</td></tr>`).join("")}</table>` : "<div class='muted'>No remotes.</div>"}
+      <h3>Worktrees</h3><table>${o.worktrees.map(w => `<tr><td class="mono">${esc(w.worktree)}</td><td>${w.branch ? esc(String(w.branch).replace("refs/heads/", "")) : w.detached ? "<i>detached</i>" : w.bare ? "<i>bare</i>" : ""}</td></tr>`).join("")}</table></div>`;
+    // stashes
+    h += `<div class="card"><h3 style="margin-top:0">Stashes</h3>${o.stashes.length ? `<table>${o.stashes.map(x => `<tr><td class="mono">${esc(x.ref)}</td><td>${esc(x.message)}</td><td class="muted" style="white-space:nowrap">${ago(x.time)}</td></tr>`).join("")}</table>` : "<div class='muted'>No stashes.</div>"}</div>`;
+    h += `</div>`;
+    // reflog
+    h += `<h2>Recent HEAD movements (reflog)</h2><div class="card" style="padding:4px 8px"><table>${o.reflog.map(r => `<tr class="click" data-goto="${esc(r.sha)}"><td class="mono" style="width:80px">${esc(r.sha)}</td><td>${esc(r.action)}</td><td class="muted num" style="white-space:nowrap">${ago(r.time)}</td></tr>`).join("")}</table></div>`;
+    el.innerHTML = h;
+  } catch (e) { fail(el, e); }
+}
+function statusText(f) {
+  const m = {M: "modified", A: "added", D: "deleted", R: "renamed", C: "copied", U: "unmerged", "?": "untracked", T: "type changed"};
+  if (f.x === "?") return "untracked";
+  const p = [];
+  if (f.x !== " ") p.push("index: " + (m[f.x] || f.x));
+  if (f.y !== " ") p.push("worktree: " + (m[f.y] || f.y));
+  return p.join(" · ");
+}
+document.addEventListener("click", ev => {
+  const g = ev.target.closest("[data-goto]");
+  if (g) { ev.preventDefault(); gotoCommit(g.dataset.goto); }
+  const f = ev.target.closest("[data-file]");
+  if (f) { ev.preventDefault(); gotoFile(f.dataset.file); }
+});
+
+/* ------------------------------------------------------------- graph */
+const ROW = 26, LANE = 14, GPAD = 12;
+async function loadGraph() {
+  const el = $("#gscroll");
+  el.innerHTML = `<div class="loading">Drawing the topology…</div>`;
+  try {
+    S.graph = await api("/api/graph?limit=" + $("#glimit").value);
+    S.index = new Map(S.graph.commits.map((c, i) => [c.sha, i]));
+    drawGraph();
+    if (S.pendingGoto) { const s = S.pendingGoto; S.pendingGoto = null; gotoCommit(s); }
+  } catch (e) { fail(el, e); }
+}
+$("#glimit").onchange = () => { loaded.graph = true; loadGraph(); };
+
+function drawGraph() {
+  const g = S.graph, el = $("#gscroll");
+  const lanes = Math.max(g.lanes, 1), gw = GPAD * 2 + (lanes - 1) * LANE;
+  const color = i => cssv(LANE_VARS[i % 8]);
+  const X = i => GPAD + i * LANE;
+  const parts = [];
+  const headSha = S.overview?.head?.sha;
+  g.commits.forEach((c, r) => {
+    const top = r * ROW, mid = top + ROW / 2, bot = top + ROW, xc = X(c.col);
+    for (const i of c.pass) parts.push(`<line x1="${X(i)}" y1="${top}" x2="${X(i)}" y2="${bot}" stroke="${color(i)}"/>`);
+    for (const i of c.into) {
+      if (i === c.col) parts.push(`<line x1="${xc}" y1="${top}" x2="${xc}" y2="${mid}" stroke="${color(i)}"/>`);
+      else parts.push(`<path d="M${X(i)} ${top} C${X(i)} ${mid} ${xc} ${top} ${xc} ${mid}" stroke="${color(i)}"/>`);
+    }
+    for (const j of c.out) {
+      if (j === c.col) parts.push(`<line x1="${xc}" y1="${mid}" x2="${xc}" y2="${bot}" stroke="${color(j)}"/>`);
+      else parts.push(`<path d="M${xc} ${mid} C${xc} ${bot} ${X(j)} ${mid} ${X(j)} ${bot}" stroke="${color(j)}"/>`);
+    }
+  });
+  g.commits.forEach((c, r) => {
+    const mid = r * ROW + ROW / 2, xc = X(c.col), col = color(c.col);
+    if (c.sha === headSha) parts.push(`<circle cx="${xc}" cy="${mid}" r="7" fill="none" stroke="${cssv("--ink")}" stroke-width="2"/>`);
+    if (c.parents.length > 1) parts.push(`<circle cx="${xc}" cy="${mid}" r="4" fill="${cssv("--surface")}" stroke="${col}" stroke-width="2"/>`);
+    else parts.push(`<circle cx="${xc}" cy="${mid}" r="4.5" fill="${col}" stroke="${cssv("--page")}" stroke-width="1.5"/>`);
+  });
+  const H = g.commits.length * ROW;
+  const svg = `<svg class="lanes" width="${gw}" height="${H}" viewBox="0 0 ${gw} ${H}" fill="none" stroke-width="2" stroke-linecap="round">${parts.join("")}</svg>`;
+  const rows = g.commits.map((c, r) => `<div class="crow${c.parents.length > 1 ? " merge" : ""}" data-row="${r}" style="padding-left:${gw + 4}px">
+      <div class="subj">${refBadges(c.refs)}${esc(c.subject)}</div>
+      <div class="who" title="${esc(c.email)}">${esc(c.author)}</div>
+      <div class="when" title="${esc(when(c.time))}">${esc(ago(c.time).replace(" ago", ""))}</div>
+      <div class="sha mono">${short(c.sha)}</div></div>`).join("");
+  el.innerHTML = svg + `<div style="position:relative">${rows}</div>` +
+    (g.total > g.commits.length ? `<div class="muted" style="padding:10px 14px">Showing the newest ${num(g.commits.length)} of ${num(g.total)} commits — raise "Commits" to see more.</div>` : "");
+  $("#ginfo").textContent = `${num(g.commits.length)} / ${num(g.total)} commits · ${lanes} lanes`;
+  el.onclick = ev => { const row = ev.target.closest(".crow"); if (row) selectRow(+row.dataset.row); };
+  applySearch();
+  if (S.selected != null) markRow(S.selected);
+}
+
+function markRow(r) {
+  document.querySelectorAll(".crow.sel").forEach(x => x.classList.remove("sel"));
+  const row = document.querySelector(`.crow[data-row="${r}"]`);
+  if (row) row.classList.add("sel");
+  return row;
+}
+function selectRow(r, scroll) {
+  S.selected = r;
+  const row = markRow(r);
+  if (scroll && row) row.scrollIntoView({block: "center"});
+  showCommit(S.graph.commits[r].sha);
+}
+function gotoCommit(sha) {
+  show("graph");
+  if (!S.graph) { S.pendingGoto = sha; return; }
+  const r = [...S.index.keys()].findIndex(k => k.startsWith(sha));
+  if (r >= 0) selectRow(r, true); else showCommit(sha);
+}
+
+/* search */
+$("#gsearch").addEventListener("input", applySearch);
+$("#gdim").onchange = applySearch;
+$("#gsearch").addEventListener("keydown", ev => {
+  if (ev.key !== "Enter" || !S.hits?.length) return;
+  S.hitAt = ((S.hitAt ?? -1) + (ev.shiftKey ? -1 : 1) + S.hits.length) % S.hits.length;
+  selectRow(S.hits[S.hitAt], true);
+  $("#gcount").textContent = `${S.hitAt + 1} / ${S.hits.length}`;
+});
+function applySearch() {
+  if (!S.graph) return;
+  const q = $("#gsearch").value.trim().toLowerCase(), dim = $("#gdim").checked;
+  S.hits = []; S.hitAt = null;
+  document.querySelectorAll(".crow").forEach(row => {
+    const c = S.graph.commits[+row.dataset.row];
+    const hit = q && (c.subject.toLowerCase().includes(q) || c.author.toLowerCase().includes(q) || c.email.toLowerCase().includes(q) || c.sha.startsWith(q) || c.refs.some(r => r.name.toLowerCase().includes(q)));
+    if (hit) S.hits.push(+row.dataset.row);
+    row.classList.toggle("hit", !!hit);
+    row.classList.toggle("dim", !!(q && dim && !hit));
+  });
+  $("#gcount").textContent = q ? `${S.hits.length} match${S.hits.length === 1 ? "" : "es"}` : "";
+}
+
+/* commit detail */
+async function showCommit(sha) {
+  const el = $("#cdetail");
+  el.innerHTML = `<div class="loading">Loading ${short(sha)}…</div>`;
+  try {
+    const c = await api("/api/commit?sha=" + encodeURIComponent(sha));
+    const [subject, ...rest] = c.message.split("\n");
+    const body = rest.join("\n").trim();
+    const maxCh = Math.max(1, ...c.files.map(f => (f.added || 0) + (f.deleted || 0)));
+    let h = `<div class="pad"><button class="close" title="Close" onclick="document.getElementById('cdetail').innerHTML='<div class=empty>Pick a commit to see its message, files and diff.</div>'">×</button>
+      <div style="margin-bottom:6px">${refBadges(c.refs)}</div>
+      <h1>${esc(subject)}</h1>
+      <dl class="kv">
+        <dt>Commit</dt><dd class="mono">${c.sha} <a onclick="navigator.clipboard.writeText('${c.sha}');this.textContent='copied'">copy</a></dd>
+        <dt>Parents</dt><dd>${c.parents.map(p => `<a class="mono" data-goto="${p}">${short(p)}</a>`).join(" ") || "<span class='muted'>root commit</span>"}${c.parents.length > 1 ? ` <span class="badge">merge</span>` : ""}</dd>
+        <dt>Author</dt><dd>${esc(c.author)} <span class="muted">&lt;${esc(c.email)}&gt;</span></dd>
+        <dt>Date</dt><dd>${when(c.time)} <span class="muted">· ${ago(c.time)}</span></dd>
+        ${c.committer !== c.author || Math.abs(c.commit_time - c.time) > 60 ? `<dt>Committer</dt><dd>${esc(c.committer)} <span class="muted">· ${when(c.commit_time)}</span></dd>` : ""}
+        <dt>Changes</dt><dd>${c.files.length} files · <span class="add">+${num(c.added)}</span> <span class="del">−${num(c.deleted)}</span> ${c.merge_diff_note ? `<span class="muted">(${c.merge_diff_note})</span>` : ""}</dd>
+        <dt>On branches</dt><dd>${c.branches.length ? c.branches.map(b => `<span class="badge ${b.remote ? "remote" : "branch"}">${esc(b.name)}</span>`).join("") : "<span class='muted'>none (unreachable from branches)</span>"}</dd>
+        ${c.tags.length ? `<dt>In tags</dt><dd>${c.tags.map(t => `<span class="badge tag">${esc(t)}</span>`).join("")}</dd>` : ""}
+      </dl>
+      ${body ? `<pre class="msg">${esc(body)}</pre>` : ""}
+      <h3>Files</h3><table class="files">`;
+    for (const f of c.files) {
+      const a = f.added || 0, d = f.deleted || 0, w = 60 * (a + d) / maxCh;
+      h += `<tr class="click" data-path="${esc(f.path)}"><td style="width:20px"><span class="st ${f.status}">${f.status}</span></td>
+        <td class="mono ellip" style="max-width:260px" title="${esc(f.path)}">${esc(f.path)}${f.old_path ? `<div class="muted">← ${esc(f.old_path)}</div>` : ""}</td>
+        <td class="num" style="white-space:nowrap">${f.binary ? "<span class='muted'>binary</span>" : `<span class="add">+${a}</span> <span class="del">−${d}</span>`}</td>
+        <td style="width:64px">${f.binary ? "" : `<span class="chg"><i class="a" style="width:${w * a / Math.max(1, a + d)}px"></i><i class="d" style="width:${w * d / Math.max(1, a + d)}px"></i></span>`}</td></tr>`;
+    }
+    h += `</table><div id="patch"></div></div>`;
+    el.innerHTML = h;
+    el.querySelectorAll("tr[data-path]").forEach(tr => tr.onclick = () => showPatch(c.sha, tr.dataset.path, tr));
+    if (c.files.length === 1) showPatch(c.sha, c.files[0].path, el.querySelector("tr[data-path]"));
+  } catch (e) { fail(el, e); }
+}
+async function showPatch(sha, path, tr) {
+  document.querySelectorAll(".files tr.on").forEach(x => x.classList.remove("on"));
+  tr?.classList.add("on");
+  const el = $("#patch");
+  el.innerHTML = `<div class="loading">Diff…</div>`;
+  try {
+    const d = await api(`/api/diff?sha=${encodeURIComponent(sha)}&path=${encodeURIComponent(path)}`);
+    const lines = d.patch.split("\n").map(l => {
+      const c = l.startsWith("@@") ? "h" : (l.startsWith("+++") || l.startsWith("---") || l.startsWith("diff ") || l.startsWith("index ")) ? "f" : l[0] === "+" ? "p" : l[0] === "-" ? "m" : "";
+      return `<span class="${c}">${esc(l) || " "}</span>`;
+    }).join("");
+    el.innerHTML = `<h3>${esc(path)} <a style="font-weight:400" data-file="${esc(path)}">history →</a></h3><pre class="patch">${lines}</pre>${d.truncated ? "<div class='muted'>Diff cut short.</div>" : ""}`;
+    el.scrollIntoView({block: "nearest"});
+  } catch (e) { fail(el, e); }
+}
+
+/* ------------------------------------------------------------- branches */
+async function loadBranches() {
+  const el = $("#branches");
+  try { S.br = await api("/api/branches"); drawBranches(); } catch (e) { fail(el, e); }
+}
+function drawBranches() {
+  const el = $("#branches"), b = S.br;
+  if (!$("#bq")) {
+    el.innerHTML = `<div class="filters"><input type="search" id="bq" placeholder="Filter branches…">
+      <label><input type="checkbox" id="blocal" checked> local</label>
+      <label><input type="checkbox" id="bremote" checked> remote</label>
+      <label><input type="checkbox" id="bunmerged"> only not merged into ${esc(b.base || "default")}</label>
+      <span class="muted" id="bcount"></span></div><div id="btable"></div><div id="ttable"></div>`;
+    ["bq", "blocal", "bremote", "bunmerged"].forEach(id => $("#" + id).addEventListener("input", drawBranches));
+  }
+  const q = $("#bq").value.toLowerCase();
+  const list = b.branches.filter(x => (x.remote ? $("#bremote").checked : $("#blocal").checked) && (!$("#bunmerged").checked || x.merged === false) && (!q || x.name.toLowerCase().includes(q) || (x.subject || "").toLowerCase().includes(q)));
+  const maxAB = Math.max(1, ...b.branches.map(x => Math.max(x.ahead || 0, x.behind || 0)));
+  const sc = v => Math.sqrt(v / maxAB) * 60;  // sqrt: a 2-commit branch stays visible next to a 300-commit one
+  $("#bcount").textContent = `${list.length} of ${b.branches.length}`;
+  $("#btable").innerHTML = `<div class="card" style="padding:4px 8px"><table>
+    <tr><th>Branch</th><th style="width:160px" data-tip="Commits only on ${esc(b.base)} (left) and only on the branch (right)">behind · ahead of ${esc(b.base || "")}</th><th>Last commit</th><th>Author</th><th>Subject</th><th>Upstream</th></tr>
+    ${list.map(x => `<tr class="click" data-goto="${x.sha}">
+      <td style="white-space:nowrap"><span class="badge ${x.current ? "current" : x.remote ? "remote" : "branch"}">${esc(x.name)}</span>${x.merged ? `<span class="badge merged" data-tip="Every commit is already in ${esc(b.base)}">merged</span>` : ""}</td>
+      <td>${x.ahead == null ? `<span class="muted">${x.name === b.base ? "base" : "–"}</span>` : `<span class="ab" data-tip="${x.behind} behind · ${x.ahead} ahead of ${esc(b.base)}"><span class="n r">${x.behind}</span><span class="bh"><i style="width:${sc(x.behind)}px"></i></span><span class="mid"></span><span class="ah"><i style="width:${sc(x.ahead)}px"></i></span><span class="n l">${x.ahead}</span></span>`}</td>
+      <td style="white-space:nowrap" title="${esc(when(x.time))}">${ago(x.time)}</td>
+      <td style="white-space:nowrap" class="ink2">${esc(x.author)}</td>
+      <td class="ellip" style="max-width:420px">${esc(x.subject)}</td>
+      <td class="muted" style="white-space:nowrap">${esc(x.upstream || "")} ${esc(x.track || "")}</td></tr>`).join("")}
+  </table></div>`;
+  $("#ttable").innerHTML = `<h2>Tags (${b.tags.length})</h2>` + (b.tags.length ? `<div class="card" style="padding:4px 8px"><table><tr><th>Tag</th><th>Date</th><th>Commit</th><th>Subject</th></tr>${b.tags.map(t => `<tr class="click" data-goto="${t.sha}"><td><span class="badge tag">◆ ${esc(t.name)}</span>${t.annotated ? "<span class='muted'>annotated</span>" : ""}</td><td style="white-space:nowrap">${day(t.time)}</td><td class="mono">${short(t.sha)}</td><td class="ellip" style="max-width:500px">${esc(t.subject)}</td></tr>`).join("")}</table></div>` : "<div class='muted'>No tags.</div>");
+}
+
+/* ------------------------------------------------------------- files */
+async function loadFiles() {
+  const el = $("#ftree");
+  try {
+    S.tree = await api("/api/tree");
+    S.open = new Set([""]);
+    S.maxChurn = 1; (function walk(n) { for (const k of n.children || []) { if (k.type !== "dir") S.maxChurn = Math.max(S.maxChurn, k.churn); else walk(k); } })(S.tree);
+    $("#finfo").textContent = `${num(S.tree.files)} files · ${bytes(S.tree.size)}`;
+    drawTree();
+    if (S.pendingFile) { const p = S.pendingFile; S.pendingFile = null; gotoFile(p); }
+  } catch (e) { fail(el, e); }
+}
+["fsearch", "fsort"].forEach(id => $("#" + id).addEventListener("input", drawTree));
+$("#fexpand").onclick = () => { (function walk(n, p) { S.open.add(p); for (const k of n.children || []) if (k.type === "dir") walk(k, p ? p + "/" + k.name : k.name); })(S.tree, ""); drawTree(); };
+$("#fcollapse").onclick = () => { S.open = new Set([""]); drawTree(); };
+function drawTree() {
+  if (!S.tree) return;
+  const q = $("#fsearch").value.trim().toLowerCase(), sort = $("#fsort").value;
+  const order = (a, b) => sort === "name" ? (a.type !== "dir") - (b.type !== "dir") || a.name.localeCompare(b.name) : (b[sort] || 0) - (a[sort] || 0);
+  const rows = [];
+  const matches = (n, p) => n.type === "dir" ? n.children.some(k => matches(k, p + "/" + k.name)) : p.toLowerCase().includes(q);
+  (function walk(n, path, depth) {
+    for (const k of [...n.children].sort(order)) {
+      const p = path ? path + "/" + k.name : k.name;
+      if (q && !matches(k, p)) continue;
+      const open = q || S.open.has(p);
+      rows.push({k, p, depth, open});
+      if (k.type === "dir" && open) walk(k, p, depth + 1);
+    }
+  })(S.tree, "", 0);
+  const lastMax = S.tree.last || 1;
+  $("#ftree").innerHTML = `<table class="tree"><tr><th>Name</th><th class="num">Files</th><th class="num">Size</th><th data-tip="Commits on HEAD that touched it">Changes</th><th class="num">Last change</th></tr>${rows.map(({k, p, depth, open}) => {
+    const dir = k.type === "dir";
+    const w = dir ? 0 : 90 * Math.sqrt(k.churn / S.maxChurn);
+    return `<tr class="${dir ? "dir" : "file"}${S.fileSel === p ? " on" : ""}" data-p="${esc(p)}">
+      <td class="nm" style="padding-left:${8 + depth * 16}px"><span class="tw">${dir ? (open ? "▾" : "▸") : ""}</span>${esc(k.name)}${k.type === "link" ? " <span class='muted'>→ link</span>" : k.type === "submodule" ? " <span class='badge'>submodule</span>" : ""}</td>
+      <td class="num muted">${dir ? num(k.files) : ""}</td>
+      <td class="num">${bytes(k.size)}</td>
+      <td>${dir ? `<span class="muted">${num(k.churn)}</span>` : `<span class="meter" data-tip="${k.churn} commits"><i style="width:${w}px"></i></span> <span class="muted">${k.churn}</span>`}</td>
+      <td class="num muted" title="${esc(when(k.last))}">${ago(k.last)}</td></tr>`;
+  }).join("")}</table>`;
+  $("#ftree").querySelectorAll("tr[data-p]").forEach(tr => tr.onclick = () => {
+    const p = tr.dataset.p;
+    if (tr.classList.contains("dir")) { S.open.has(p) ? S.open.delete(p) : S.open.add(p); drawTree(); }
+    else showFile(p);
+  });
+}
+function gotoFile(path) {
+  show("files");
+  if (!S.tree) { S.pendingFile = path; return; }
+  const parts = path.split("/");
+  for (let i = 1; i < parts.length; i++) S.open.add(parts.slice(0, i).join("/"));
+  showFile(path);
+  const tr = document.querySelector(`#ftree tr[data-p="${CSS.escape(path)}"]`);
+  tr?.scrollIntoView({block: "center"});
+}
+async function showFile(path) {
+  S.fileSel = path; drawTree();
+  const el = $("#fdetail");
+  el.innerHTML = `<div class="loading">Reading history of ${esc(path)}…</div>`;
+  try {
+    const f = await api("/api/file?path=" + encodeURIComponent(path));
+    const total = f.owners.reduce((a, o) => a + o.lines, 0) || 1;
+    let h = `<div class="pad"><h1 class="mono" style="font-size:13px;overflow-wrap:anywhere">${esc(path)}</h1>
+      <dl class="kv"><dt>Size</dt><dd>${bytes(f.size)}${f.lines ? ` · ${num(f.lines)} lines` : ""}</dd><dt>Commits</dt><dd>${f.history.length}${f.history.length === 200 ? "+" : ""}</dd>
+      ${f.history.length ? `<dt>Created</dt><dd>${day(f.history[f.history.length - 1].time)} by ${esc(f.history[f.history.length - 1].author)}</dd>` : ""}</dl>`;
+    if (f.owners.length) {
+      h += `<h3>Who wrote the current lines</h3><div class="hbars">${f.owners.map((o, i) => `<div class="lb">${esc(o.name)}</div><div class="tr" data-tip="${esc(o.name)}: <b>${num(o.lines)}</b> lines (${Math.round(100 * o.lines / total)}%)"><i style="width:${100 * o.lines / f.owners[0].lines}%"></i></div><div class="vl">${Math.round(100 * o.lines / total)}%</div>`).join("")}</div>`;
+    }
+    h += `<h3>History</h3><table>${f.history.map(c => `<tr class="click" data-goto="${c.sha}"><td class="mono muted" style="width:70px">${short(c.sha)}</td><td>${esc(c.subject)}<div class="muted">${esc(c.author)} · ${ago(c.time)}</div></td><td class="num" style="white-space:nowrap"><span class="add">+${c.added}</span> <span class="del">−${c.deleted}</span></td></tr>`).join("")}</table></div>`;
+    el.innerHTML = h;
+  } catch (e) { fail(el, e); }
+}
+
+/* ------------------------------------------------------------- stats */
+async function loadStats() {
+  const el = $("#stats");
+  try { S.stats = await api("/api/stats"); drawStats(); } catch (e) { fail(el, e); }
+}
+function hbars(items, label, value, fmt = num, tipf) {
+  const max = Math.max(1, ...items.map(value));
+  return `<div class="hbars">${items.map(it => `<div class="lb" title="${esc(label(it))}">${esc(label(it))}</div><div class="tr" data-tip="${tipf ? tipf(it) : `<b>${esc(label(it))}</b><br>${fmt(value(it))}`}"><i style="width:${100 * value(it) / max}%"></i></div><div class="vl">${fmt(value(it))}</div>`).join("")}</div>`;
+}
+function roundTop(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h);
+  if (h <= 0) return "";
+  return `M${x} ${y + h}V${y + r}Q${x} ${y} ${x + r} ${y}H${x + w - r}Q${x + w} ${y} ${x + w} ${y + r}V${y + h}Z`;
+}
+function roundBottom(x, y, w, h, r) {
+  r = Math.min(r, w / 2, h);
+  if (h <= 0) return "";
+  return `M${x} ${y}V${y + h - r}Q${x} ${y + h} ${x + r} ${y + h}H${x + w - r}Q${x + w} ${y + h} ${x + w} ${y + h - r}V${y}Z`;
+}
+function niceMax(v) { const p = 10 ** Math.floor(Math.log10(Math.max(v, 1))); for (const m of [1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10]) if (m * p >= v) return m * p; return 10 * p; }
+const compact = v => Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(1) + "M" : Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(Math.abs(v) >= 1e4 ? 0 : 1) + "k" : String(v);
+
+/* months: one bar per month; mode "commits" or "lines" (added up, deleted down, same unit) */
+function monthChart(host, months, mode) {
+  const W = Math.max(host.clientWidth, 320), H = 200, L = 44, R = 8, T = 10, B = 22;
+  const n = months.length, step = (W - L - R) / Math.max(n, 1), bw = Math.max(2, Math.min(28, step - 2));
+  const up = m => mode === "lines" ? m.added : m.commits, dn = m => mode === "lines" ? m.deleted : 0;
+  const maxUp = niceMax(Math.max(1, ...months.map(up))), maxDn = mode === "lines" ? niceMax(Math.max(1, ...months.map(dn))) : 0;
+  const plotH = H - T - B, zero = T + plotH * maxUp / (maxUp + maxDn), k = plotH / (maxUp + maxDn);
+  const out = [];
+  for (let t = 0; t <= 4; t++) {
+    const v = maxUp * t / 4, y = zero - v * k;
+    out.push(`<line class="gl" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/><text x="${L - 6}" y="${y + 4}" text-anchor="end">${compact(v)}</text>`);
+  }
+  if (maxDn) for (let t = 1; t <= 2; t++) { const v = maxDn * t / 2, y = zero + v * k; out.push(`<line class="gl" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/><text x="${L - 6}" y="${y + 4}" text-anchor="end">−${compact(v)}</text>`); }
+  const every = Math.ceil(n / Math.floor((W - L) / 56));
+  months.forEach((m, i) => {
+    const x = L + i * step + (step - bw) / 2;
+    const hu = up(m) * k, hd = dn(m) * k;
+    out.push(`<path d="${roundTop(x, zero - hu, bw, hu, 4)}" fill="var(--s1)"/>`);
+    if (hd) out.push(`<path d="${roundBottom(x, zero + 1, bw, hd, 4)}" fill="var(--s2)"/>`);
+    if (i % every === 0) out.push(`<text x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${m.month}</text>`);
+    const tipH = mode === "lines" ? `<b>${m.month}</b><br>+${num(m.added)} added<br>−${num(m.deleted)} deleted<br>${num(m.commits)} commits` : `<b>${m.month}</b><br>${num(m.commits)} commits<br><span class="muted">+${num(m.added)} −${num(m.deleted)} lines</span>`;
+    out.push(`<rect data-hit="1" data-tip="${esc(tipH)}" x="${L + i * step}" y="${T}" width="${step}" height="${plotH}" fill="transparent"/>`);
+  });
+  out.push(`<line class="base" x1="${L}" x2="${W - R}" y1="${zero}" y2="${zero}"/>`);
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}">${out.join("")}</svg>`;
+}
+
+function drawStats() {
+  const s = S.stats, t = s.totals, el = $("#stats");
+  const kpi = (v, l, sub = "") => `<div class="card kpi"><div class="v">${v}</div><div class="l">${l}</div>${sub ? `<div class="s">${sub}</div>` : ""}</div>`;
+  const peak = s.months.reduce((a, m) => m.commits > (a?.commits || 0) ? m : a, null);
+  let h = `<h2>History of HEAD</h2><div class="grid kpis">
+    ${kpi(num(t.commits), "commits", `${num(t.merges)} merges`)}
+    ${kpi(num(t.authors), "authors")}
+    ${kpi(`<span class="add">+${compact(t.added)}</span> <span class="del">−${compact(t.deleted)}</span>`, "lines added / deleted", `net ${t.added - t.deleted >= 0 ? "+" : ""}${num(t.added - t.deleted)}`)}
+    ${kpi(num(t.active_days), "days with commits", `longest streak ${t.longest_streak} days`)}
+    ${kpi(num(t.median_change), "lines in a typical commit", `median · 90% are under ${num(t.p90_change)}`)}
+    ${kpi(peak ? peak.month : "–", "busiest month", peak ? `${num(peak.commits)} commits` : "")}
+  </div>
+  <div class="grid two" style="margin-top:12px">
+    <div class="card chart"><h3 style="margin-top:0">Commits per month</h3><div id="ch-commits"></div></div>
+    <div class="card chart"><h3 style="margin-top:0">Lines changed per month</h3><div class="legend"><span><i style="background:var(--s1)"></i>added</span><span><i style="background:var(--s2)"></i>deleted</span></div><div id="ch-lines"></div></div>
+  </div>
+  <div class="grid two" style="margin-top:12px">
+    <div class="card"><h3 style="margin-top:0">When commits happen <span class="muted" style="font-weight:400">(author's local time)</span></h3><div class="punch" id="punch"></div>
+      <div class="legend" style="margin-top:8px;align-items:center">fewer ${SEQ.filter((_, i) => i % 2 === 0).map(c => `<i style="background:${c};margin:0"></i>`).join("")} more</div></div>
+    <div class="card"><h3 style="margin-top:0">Kind of change <span class="muted" style="font-weight:400">(conventional-commit prefix)</span></h3>${hbars(s.kinds, k => k[0], k => k[1])}
+      ${s.scopes.length ? `<h3>Most touched scopes</h3>${hbars(s.scopes.slice(0, 12), k => k[0], k => k[1])}` : ""}</div>
+  </div>
+  <h2>Authors</h2><div class="card" style="padding:4px 8px"><table><tr><th>Author</th><th class="num">Commits</th><th style="width:30%"></th><th class="num">Added</th><th class="num">Deleted</th><th>First</th><th>Last</th></tr>
+    ${s.authors.map(a => `<tr><td>${esc(a.name)}</td><td class="num">${num(a.commits)}</td><td><span class="meter" style="width:100%" data-tip="${esc(a.name)}: <b>${Math.round(100 * a.commits / t.commits)}%</b> of commits"><i style="width:${100 * a.commits / s.authors[0].commits}%"></i></span></td><td class="num add">+${num(a.added)}</td><td class="num del">−${num(a.deleted)}</td><td class="muted">${day(a.first)}</td><td class="muted">${day(a.last)}</td></tr>`).join("")}
+  </table></div>
+  <div class="grid" style="margin-top:12px">
+    <div class="card"><h3 style="margin-top:0">Hot files <span class="muted" style="font-weight:400">(most commits)</span></h3><table><tr><th>Path</th><th class="num">Commits</th><th class="num">Authors</th><th class="num">Last</th></tr>${s.hot_files.map(f => `<tr class="click" data-file="${esc(f.path)}"><td class="mono ellip" style="max-width:700px" title="${esc(f.path)}">${esc(f.path)}</td><td class="num">${f.commits}</td><td class="muted num">${f.authors}</td><td class="muted num" style="white-space:nowrap">${ago(f.last)}</td></tr>`).join("")}</table></div>
+  </div>
+  <div class="grid two" style="margin-top:12px">
+    <div class="card"><h3 style="margin-top:0">File types in HEAD <span class="muted" style="font-weight:400">(by size)</span></h3>${hbars(s.extensions, e => "." + e.ext, e => e.bytes, bytes, e => `<b>.${esc(e.ext)}</b><br>${num(e.files)} files · ${bytes(e.bytes)}`)}</div>
+    <div class="card"><h3 style="margin-top:0">Largest files in HEAD</h3><table>${s.largest_files.map(f => `<tr class="click" data-file="${esc(f.path)}"><td class="mono ellip" style="max-width:380px" title="${esc(f.path)}">${esc(f.path)}</td><td class="num">${bytes(f.size)}</td></tr>`).join("")}</table></div>
+    <div class="card"><h3 style="margin-top:0">Largest blobs ever committed <span class="muted" style="font-weight:400">(what makes the repo heavy)</span></h3><table>${s.largest_blobs.map(f => `<tr><td class="mono ellip" style="max-width:340px" title="${esc(f.path)}">${esc(f.path || f.sha)}</td><td>${f.in_head ? "" : `<span class="badge" data-tip="This path is no longer in HEAD, but the blob is still in history">gone</span>`}</td><td class="num">${bytes(f.size)}</td></tr>`).join("")}</table></div>
+  </div>`;
+  el.innerHTML = h;
+  monthChart($("#ch-commits"), s.months, "commits");
+  monthChart($("#ch-lines"), s.months, "lines");
+  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], pmax = Math.max(1, ...s.punch.flat());
+  let p = `<div></div>` + Array.from({length: 24}, (_, i) => `<div class="hl">${i % 3 === 0 ? i : ""}</div>`).join("");
+  s.punch.forEach((row, d) => {
+    p += `<div class="lab">${days[d]}</div>` + row.map((v, hr) => `<div data-tip="<b>${days[d]} ${String(hr).padStart(2, "0")}:00–${String(hr).padStart(2, "0")}:59</b><br>${num(v)} commits" style="background:${v ? SEQ[Math.min(SEQ.length - 1, Math.round((SEQ.length - 1) * Math.sqrt(v / pmax)))] : "var(--grid)"}"></div>`).join("");
+  });
+  $("#punch").innerHTML = p;
+}
+let rsz; addEventListener("resize", () => { clearTimeout(rsz); rsz = setTimeout(() => { if (S.stats && $("#ch-commits")) { monthChart($("#ch-commits"), S.stats.months, "commits"); monthChart($("#ch-lines"), S.stats.months, "lines"); } }, 150); });
+
+/* boot */
+show(location.hash.slice(1) || "overview");
+loadHeader().then(() => { if (S.graph) drawGraph(); }).catch(() => {});
+</script>
+</body>
+</html>
