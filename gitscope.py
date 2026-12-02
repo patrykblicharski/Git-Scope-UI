@@ -10,8 +10,14 @@ file types and the largest blobs ever committed.
 Standard library only. The server listens on 127.0.0.1 and runs git
 read-only (log, show, diff, ls-tree, for-each-ref, status ...).
 
+The repository can also live on another machine: gitscope then keeps one ssh
+connection open and runs the same git commands there. The server needs only
+git and a POSIX sh, nothing gets installed on it.
+
     python3 gitscope.py                 # the repository in the current directory
     python3 gitscope.py --repo ~/code/x --port 8800 --no-browser
+    python3 gitscope.py --repo user@server:/srv/git/project
+    python3 gitscope.py --repo ssh://user@server:2222/srv/git/project
 """
 
 from __future__ import annotations
@@ -20,7 +26,10 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
+import secrets
+import shlex
 import subprocess
 import sys
 import threading
@@ -53,19 +62,187 @@ class GitError(RuntimeError):
 # --------------------------------------------------------------------------
 
 
+GIT_OPTS = ("-c", "core.quotepath=off", "-c", "color.ui=never")
+
+
 def run_git(repo: str, *args: str, input_text: str | None = None, check: bool = True) -> str:
     """Run one git command in ``repo`` and return stdout as text."""
-    proc = subprocess.run(
-        ["git", "-C", repo, "-c", "core.quotepath=off", "-c", "color.ui=never", *args],
-        input=input_text,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if check and proc.returncode != 0:
-        raise GitError(proc.stderr.strip() or f"git {' '.join(args)} failed ({proc.returncode})")
-    return proc.stdout
+    remote = REMOTES.get(repo)
+    if remote is not None:
+        returncode, stdout, stderr = remote.git(args, input_text)
+    else:
+        proc = subprocess.run(
+            ["git", "-C", repo, *GIT_OPTS, *args],
+            input=input_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        returncode, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
+    if check and returncode != 0:
+        raise GitError(stderr.strip() or f"git {' '.join(args)} failed ({returncode})")
+    return stdout
+
+
+def file_mtimes(repo: str, paths: list[str]) -> dict[str, int | None]:
+    """Modification time of each path (None when it does not exist), here or on the ssh host."""
+    remote = REMOTES.get(repo)
+    if remote is not None:
+        return remote.mtimes(paths)
+    out: dict[str, int | None] = {}
+    for path in paths:
+        try:
+            out[path] = int(os.stat(path).st_mtime)
+        except OSError:
+            out[path] = None
+    return out
+
+
+# --------------------------------------------------------------------------
+# repositories on another machine, over one ssh connection
+# --------------------------------------------------------------------------
+
+SCP_LIKE_RE = re.compile(r"^(?P<host>(?:[^@/\\\s]+@)?[^@:/\\\s]{2,}):(?P<path>.*)$")
+
+
+def parse_remote(spec: str) -> tuple[str, str | None, str] | None:
+    """``ssh://[user@]host[:port]/path`` or ``[user@]host:path`` -> (host, port, path); None if local."""
+    if spec.startswith("ssh://"):
+        url = urlparse(spec)
+        if not url.hostname:
+            raise ValueError(f"no host in {spec}")
+        host = f"{url.username}@{url.hostname}" if url.username else url.hostname
+        path = url.path or "."
+        if path.startswith("/~"):  # ssh://host/~/x means x in the home directory, as in git
+            path = path[1:]
+        return host, str(url.port) if url.port else None, path
+    match = SCP_LIKE_RE.match(spec)
+    if match and not os.path.exists(spec):
+        return match["host"], None, match["path"] or "."
+    return None
+
+
+def _sh_path(path: str) -> str:
+    """Quote a remote path for sh, keeping a leading ~ meaning the home directory."""
+    if path == "~":
+        return '"$HOME"'
+    if path.startswith("~/"):
+        return '"$HOME"/' + shlex.quote(path[2:])
+    return shlex.quote(path)
+
+
+class SshRepo:
+    """A repository on another machine. One ``ssh host sh`` stays open; every git
+    command is written to it and its output is read back up to a random marker.
+    Commands are serialised over the connection; it is reopened if it drops."""
+
+    def __init__(self, host: str, port: str | None, path: str, ssh: list[str] | None = None) -> None:
+        self.host, self.port, self.path = host, port, path
+        self.ssh = ssh or ["ssh"]
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+
+    @property
+    def label(self) -> str:
+        return f"{self.host}:{self.path}"
+
+    def _connect(self) -> subprocess.Popen:
+        if self._proc is not None and self._proc.poll() is not None:
+            self._drop()  # ssh exited since the last command: open a new connection
+        if self._proc is None:
+            cmd = [*self.ssh, *(["-p", self.port] if self.port else []), "-T", self.host, "sh"]
+            try:
+                # stderr is inherited: ssh asks for passwords and host keys on the console
+                self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+            except FileNotFoundError as exc:
+                raise GitError(f"cannot run {self.ssh[0]}: {exc}") from exc
+        return self._proc
+
+    def _exec(self, command: str, input_text: str | None = None) -> tuple[int, str, str]:
+        """Run one sh command in the repository directory: (exit code, stdout, stderr)."""
+        mark = "gitscope-" + secrets.token_hex(12)
+        if input_text is None:
+            feed = " </dev/null\n"  # never let a command read the next ones from this stream
+        else:
+            feed = f" <<'{mark}'\n{input_text}{'' if input_text.endswith(chr(10)) else chr(10)}{mark}\n"
+        body = f"{{ cd -- {_sh_path(self.path)} && {command}{feed}}}"
+        # stdout goes straight through fd 3; stderr is captured and sent after the exit code
+        script = (f"exec 3>&1; gitscope_err=$({body} 2>&1 1>&3 3>&-); gitscope_rc=$?; "
+                  f"printf '\\n%s %s\\n%s\\n%s\\n' '{mark}' \"$gitscope_rc\" \"$gitscope_err\" '{mark}'\n")
+        with self._lock:
+            proc = self._connect()
+            try:
+                proc.stdin.write(script.encode())
+                proc.stdin.flush()
+                raw = self._read_until(proc, mark.encode())
+            except (OSError, GitError) as exc:
+                self._drop()
+                raise GitError(f"ssh {self.host}: connection lost ({exc})") from exc
+        stdout, _, tail = raw.partition(b"\n" + mark.encode() + b" ")
+        code, _, err = tail.partition(b"\n")
+        err = err[: -len(mark) - 2] if err.endswith(mark.encode() + b"\n") else err
+        return int(code), stdout.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+    @staticmethod
+    def _read_until(proc: subprocess.Popen, mark: bytes) -> bytes:
+        """Read until the closing marker: ``\\n<mark> <code>\\n<stderr>\\n<mark>\\n``."""
+        buf = bytearray()
+        start = b"\n" + mark + b" "
+        end = b"\n" + mark + b"\n"
+        found = -1
+        while True:
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                raise GitError("ssh exited")
+            scan_from = max(0, len(buf) - len(start))
+            buf += chunk
+            if found < 0:
+                found = buf.find(start, scan_from)
+            if found >= 0 and buf.find(end, found + len(start)) >= 0:
+                return bytes(buf)
+
+    def git(self, args: tuple[str, ...], input_text: str | None = None) -> tuple[int, str, str]:
+        return self._exec(shlex.join(["git", *GIT_OPTS, *args]), input_text)
+
+    def mtimes(self, paths: list[str]) -> dict[str, int | None]:
+        lines = " ".join(
+            f"if [ -e {shlex.quote(p)} ]; then stat -c %Y {shlex.quote(p)} 2>/dev/null || "
+            f"stat -f %m {shlex.quote(p)} 2>/dev/null || echo 0; else echo -; fi;" for p in paths)
+        _, out, _ = self._exec("{ " + lines + " }")
+        values = out.split()
+        return {p: (int(v) if v.isdigit() else None) for p, v in zip(paths, values)}
+
+    def _drop(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            proc.kill()
+            for pipe in (proc.stdin, proc.stdout):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+            proc.wait()
+
+    def close(self) -> None:
+        with self._lock:
+            self._drop()
+
+
+REMOTES: dict[str, SshRepo] = {}
+
+
+def open_remote(host: str, port: str | None, path: str, ssh: list[str] | None = None) -> str:
+    """Connect, resolve the repository top level and return the key that run_git understands."""
+    conn = SshRepo(host, port, path, ssh)
+    code, out, err = conn.git(("rev-parse", "--show-toplevel"))
+    if code != 0:
+        conn.close()
+        raise GitError(err.strip() or f"{conn.label} is not a git repository")
+    conn.path = out.strip() or path
+    key = f"ssh://{conn.label}"
+    REMOTES[key] = conn
+    return key
 
 
 def git_ok(repo: str, *args: str) -> str | None:
@@ -311,7 +488,7 @@ def default_branch(repo: str) -> str | None:
 
 def load_overview(repo: str) -> dict:
     top = run_git(repo, "rev-parse", "--show-toplevel").strip()
-    git_dir = Path(run_git(repo, "rev-parse", "--absolute-git-dir").strip())
+    git_dir = run_git(repo, "rev-parse", "--absolute-git-dir").strip()
     branch = git_ok(repo, "branch", "--show-current") or ""
     head = git_ok(repo, "log", "-1", f"--format=%H{US}%s{US}%an{US}%at")
     head_info = None
@@ -326,8 +503,10 @@ def load_overview(repo: str) -> dict:
         if counts:
             ahead, behind = (int(x) for x in counts.split())
 
-    fetch_head = git_dir / "FETCH_HEAD"
-    last_fetch = int(fetch_head.stat().st_mtime) if fetch_head.exists() else None
+    markers = (("merge", "MERGE_HEAD"), ("rebase", "rebase-merge"), ("rebase", "rebase-apply"),
+               ("cherry-pick", "CHERRY_PICK_HEAD"), ("revert", "REVERT_HEAD"), ("bisect", "BISECT_LOG"))
+    mtimes = file_mtimes(repo, [posixpath.join(git_dir, f) for f in ("FETCH_HEAD", *(m[1] for m in markers))])
+    last_fetch = mtimes[posixpath.join(git_dir, "FETCH_HEAD")]
 
     status = _parse_status(run_git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all"))
 
@@ -376,10 +555,12 @@ def load_overview(repo: str) -> dict:
     first = git_ok(repo, "log", "--reverse", "--format=%at", "--max-parents=0", "HEAD")
     first_time = int(first.split()[0]) if first else None
 
+    remote = REMOTES.get(repo)
     return {
-        "path": top,
-        "name": Path(top).name,
-        "git_dir": str(git_dir),
+        "path": f"{remote.host}:{top}" if remote else top,
+        "name": posixpath.basename(top.rstrip("/")) or top,
+        "host": remote.host if remote else None,
+        "git_dir": git_dir,
         "branch": branch,
         "detached": not branch,
         "head": head_info,
@@ -397,10 +578,8 @@ def load_overview(repo: str) -> dict:
         "counts": counts,
         "first_commit": first_time,
         "git_version": (git_ok(repo, "--version") or "").replace("git version ", ""),
-        "in_progress": [name for name, f in (
-            ("merge", "MERGE_HEAD"), ("rebase", "rebase-merge"), ("rebase", "rebase-apply"),
-            ("cherry-pick", "CHERRY_PICK_HEAD"), ("revert", "REVERT_HEAD"), ("bisect", "BISECT_LOG"),
-        ) if (git_dir / f).exists()],
+        "in_progress": list(dict.fromkeys(
+            name for name, f in markers if mtimes[posixpath.join(git_dir, f)] is not None)),
     }
 
 
@@ -760,8 +939,12 @@ class App:
         return None
 
 
+LOOPBACK_HOST_RE = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$", re.IGNORECASE)
+
+
 def make_handler(app: App, port: int):
-    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    # Only loopback names are accepted (a DNS-rebinding guard). Any port is fine, so
+    # the page also works through `ssh -L 9000:127.0.0.1:8765 server` from another machine.
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):  # quiet unless asked
@@ -769,7 +952,7 @@ def make_handler(app: App, port: int):
                 super().log_message(fmt, *args)
 
         def do_GET(self):  # noqa: N802 (http.server API)
-            if self.headers.get("Host") not in allowed_hosts:
+            if not LOOPBACK_HOST_RE.match(self.headers.get("Host") or ""):
                 return self._send(HTTPStatus.FORBIDDEN, b"forbidden host", "text/plain")
             url = urlparse(self.path)
             if url.path in ("/", "/index.html"):
@@ -808,18 +991,36 @@ def make_handler(app: App, port: int):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Local read-only browser view of a git repository: topology, file tree, branches, statistics.")
-    parser.add_argument("--repo", default=".", help="repository path (default: current directory)")
+    parser.add_argument("--repo", default=".",
+                        help="repository path (default: current directory), or one on another machine: "
+                             "[user@]host:path or ssh://[user@]host[:port]/path")
+    parser.add_argument("--ssh", default=os.environ.get("GITSCOPE_SSH", "ssh"),
+                        help="ssh program and options for remote repositories (default: ssh, or $GITSCOPE_SSH)")
     parser.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default 8765, 0 = any free)")
     parser.add_argument("--limit", type=int, default=1000, help="commits drawn in the graph at first (default 1000)")
     parser.add_argument("--no-browser", action="store_true", help="do not open a browser tab")
     args = parser.parse_args(argv)
 
-    repo = os.path.abspath(os.path.expanduser(args.repo))
     try:
-        repo = run_git(repo, "rev-parse", "--show-toplevel").strip()
-    except (GitError, FileNotFoundError) as exc:
-        print(f"gitscope: {repo} is not a git repository ({exc})", file=sys.stderr)
+        remote = parse_remote(args.repo)
+    except ValueError as exc:
+        print(f"gitscope: {exc}", file=sys.stderr)
         return 2
+    if remote:
+        ssh = shlex.split(args.ssh, posix=os.name != "nt")
+        print(f"gitscope: connecting to {remote[0]} ...")
+        try:
+            repo = open_remote(*remote, ssh=ssh)
+        except GitError as exc:
+            print(f"gitscope: {args.repo}: {exc}", file=sys.stderr)
+            return 2
+    else:
+        repo = os.path.abspath(os.path.expanduser(args.repo))
+        try:
+            repo = run_git(repo, "rev-parse", "--show-toplevel").strip()
+        except (GitError, FileNotFoundError) as exc:
+            print(f"gitscope: {repo} is not a git repository ({exc})", file=sys.stderr)
+            return 2
 
     app = App(repo, args.limit)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), None)
@@ -835,6 +1036,8 @@ def main(argv: list[str] | None = None) -> int:
         print()
     finally:
         server.server_close()
+        for conn in REMOTES.values():
+            conn.close()
     return 0
 
 

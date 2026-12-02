@@ -88,6 +88,20 @@ class RefParsing(unittest.TestCase):
     def test_credentials_are_redacted(self):
         self.assertEqual(g._redact_url("https://user:tok@host/r.git"), "https://***@host/r.git")
 
+    def test_remote_specs(self):
+        self.assertEqual(g.parse_remote("me@srv:/srv/repo"), ("me@srv", None, "/srv/repo"))
+        self.assertEqual(g.parse_remote("srv:code/x"), ("srv", None, "code/x"))
+        self.assertEqual(g.parse_remote("ssh://me@srv:2222/~/x"), ("me@srv", "2222", "~/x"))
+        self.assertEqual(g.parse_remote("ssh://srv/srv/repo"), ("srv", None, "/srv/repo"))
+        for local in ("C:\\Users\\me\\repo", "C:/Users/me/repo", "./repo", "/srv/repo", "repo"):
+            self.assertIsNone(g.parse_remote(local), local)
+
+    def test_loopback_hosts_on_any_port(self):
+        for host in ("127.0.0.1:8765", "localhost:9000", "LOCALHOST", "[::1]:8765"):
+            self.assertTrue(g.LOOPBACK_HOST_RE.match(host), host)
+        for host in ("evil.example", "127.0.0.1.evil.example:80", "localhost.evil:8765", ""):
+            self.assertFalse(g.LOOPBACK_HOST_RE.match(host), host)
+
 
 class OnARepository(unittest.TestCase):
     @classmethod
@@ -192,6 +206,44 @@ class OnARepository(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+# Stands in for `ssh [-p N] -T host sh`: ignores the host and runs sh here, so the
+# whole remote path (framing, quoting, stderr, heredoc input) is exercised.
+FAKE_SSH = ["sh", "-c", "exec sh", "fake-ssh"]
+
+
+class OverSsh(OnARepository):
+    """Every view again, with git run through the ssh connection."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.local = cls.repo
+        cls.repo = g.open_remote("me@srv", None, cls.local, ssh=FAKE_SSH)
+
+    @classmethod
+    def tearDownClass(cls):
+        g.REMOTES.pop(cls.repo).close()
+        super().tearDownClass()
+
+    def test_remote_overview_names_the_host(self):
+        o = g.load_overview(self.repo)
+        self.assertEqual(o["host"], "me@srv")
+        self.assertTrue(o["path"].startswith("me@srv:/"))
+        self.assertEqual(o["in_progress"], [])
+
+    def test_errors_and_missing_repository(self):
+        with self.assertRaises(g.GitError):
+            g.run_git(self.repo, "rev-parse", "--verify", "no-such-ref")
+        self.assertTrue(g.run_git(self.repo, "rev-parse", "HEAD").strip())  # still connected
+        with self.assertRaises(g.GitError):
+            g.open_remote("me@srv", None, self.local + "/no such dir", ssh=FAKE_SSH)
+
+    def test_reconnects_after_the_connection_drops(self):
+        g.REMOTES[self.repo]._proc.kill()
+        g.REMOTES[self.repo]._proc.wait()
+        self.assertTrue(g.run_git(self.repo, "rev-parse", "HEAD").strip())
 
 
 if __name__ == "__main__":
